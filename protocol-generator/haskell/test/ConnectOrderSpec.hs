@@ -68,7 +68,6 @@ proofFor h set sign =
             [ ("role", VText "initiator")
             , ("peer_id", VText (idPeerId cl))
             , ("binding", VBytes testBinding)
-            , ("channel", VText "ecs")
             ]
             set
             []
@@ -92,7 +91,7 @@ authWith h sign set dropped =
             ]
             set
             dropped
-   in (auth, proofFor h [("declarations", VBytes (entHash auth))] sign)
+   in (auth, proofFor h [] sign)
 
 -- | One connect EXECUTE (no author, no capability) through dispatch on the test
 -- session; answers (status, code). @(-1, Nothing)@ is "no frame".
@@ -218,18 +217,11 @@ spec = describe "S2: authenticate on the session — §4.7's refusal order, §4.
     let bad set = do
           h <- fresh
           let (a, _) = authWith h True [] []
-          run h "authenticate" a (proofFor h (set ++ [("declarations", VBytes (entHash a))]) True) `shouldReturn` (401, Just "authentication_failed")
+          run h "authenticate" a (proofFor h set True) `shouldReturn` (401, Just "authentication_failed")
           isEstablished h `shouldReturn` False
     it "binding: another session's h" $ bad [("binding", VBytes (BS.replicate 32 0x69))]
     it "role: a reflected responder proof" $ bad [("role", VText "responder")]
     it "peer_id: another peer's" $ bad [("peer_id", VText (idPeerId (seedIdentity 0x63)))]
-    -- K-2 (spike, channel DRAFT 3): the proof covers the declarations it is sent with
-    it "(K-2) declarations: another authenticate's hash" $ bad [("declarations", VBytes (BS.cons 0x00 (BS.replicate 32 0x6a)))]
-    it "(K-2) declarations: absent" $ do
-      h <- fresh
-      let (a, _) = authWith h True [] []
-      run h "authenticate" a (proofFor h [] True) `shouldReturn` (401, Just "authentication_failed")
-      isEstablished h `shouldReturn` False
     it "no proof at all" $ do
       h <- fresh
       let (a, _) = authWith h True [] []
@@ -240,7 +232,7 @@ spec = describe "S2: authenticate on the session — §4.7's refusal order, §4.
     runAuth h (authWith h False [] []) `shouldReturn` (401, Just "authentication_failed")
     g <- fresh
     let (a, _) = authWith g True [] []
-        proofs = proofFor g [("declarations", VBytes (entHash a))] False
+        proofs = proofFor g [] False
         others = map (signEntity (seedIdentity 0x63)) proofs
     run g "authenticate" a (proofs ++ others) `shouldReturn` (401, Just "authentication_failed")
 
@@ -248,7 +240,7 @@ spec = describe "S2: authenticate on the session — §4.7's refusal order, §4.
     h <- fresh
     let otherPid = idPeerId (seedIdentity 0x63)
         (a, _) = authWith h True [("peer_id", VText otherPid)] []
-    run h "authenticate" a (proofFor h [("peer_id", VText otherPid), ("declarations", VBytes (entHash a))] True) `shouldReturn` (401, Just "identity_mismatch")
+    run h "authenticate" a (proofFor h [("peer_id", VText otherPid)] True) `shouldReturn` (401, Just "identity_mismatch")
 
   it "(15) renew on an established session delivers a grant; a second authenticate stays 409" $ do
     e <- established
@@ -262,3 +254,25 @@ spec = describe "S2: authenticate on the session — §4.7's refusal order, §4.
     c <- runAuth h (authWith h True [] [])
     map snd [a, b, c] `shouldNotContain` [Just "invalid_nonce"]
     map snd [a, b, c] `shouldNotContain` [Just "connection_sequence_error"]
+
+  -- K-1 / K-2 (core channel proposal §3, go 03e8b27), §4.6 step 1 at the responder:
+  -- a proof naming another binding, or covering declarations other than the
+  -- authenticate it arrived with, is 401 authentication_failed. ABSENCE is accepted
+  -- until the trigger is named (emit first, enforce second). The proof is signed.
+  describe "K-1/K-2 at step 1" $ do
+    let signedProof h set = proofFor h set True
+        authOnly h = fst (authWith h True [] [])
+    it "(K0) channel \"ecs\" and declarations = the authenticate's hash -> 200" $ do
+      h <- fresh
+      let a = authOnly h
+      runAuth h (a, signedProof h [("channel", VText "ecs"), ("declarations", VBytes (entHash a))]) `shouldReturn` (200, Nothing)
+    it "(K1) channel naming another binding -> 401 authentication_failed" $ do
+      h <- fresh
+      let a = authOnly h
+      runAuth h (a, signedProof h [("channel", VText "tls13"), ("declarations", VBytes (entHash a))]) `shouldReturn` (401, Just "authentication_failed")
+    it "(K2) declarations naming another authenticate -> 401 authentication_failed" $ do
+      h <- fresh
+      let a = authOnly h
+          other = fst (authWith h True [("timestamp", VUInt 2)] [])
+      runAuth h (a, signedProof h [("channel", VText "ecs"), ("declarations", VBytes (entHash other))]) `shouldReturn` (401, Just "authentication_failed")
+

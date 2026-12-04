@@ -95,8 +95,7 @@ func peerIDDecodes(s string) (entitycore.PeerID, bool) {
 //	             not admit, a key_types set excluding ours, a public_key of the wrong
 //	             length → 400 unsupported_key_type
 //	§4.6 1       the included proof: role "initiator", peer_id = authenticate.peer_id,
-//	             binding = our binding value, channel = the binding this session
-//	             runs (K-1) → else 401 authentication_failed
+//	             binding = our h → else 401 authentication_failed
 //	§4.6 2       a signature over the proof by the identity built from {public_key,
 //	             key_type}, verifying → else 401 authentication_failed
 //	§4.6 3       peer_id derived from public_key → else 401 identity_mismatch
@@ -174,7 +173,10 @@ func (h connectHandler) authenticate(ctx *dispatchCtx) outcome {
 		return errOutcome(400, "unsupported_key_type", "")
 	}
 	// §4.6 step 1: session binding.
-	proof, ok := initiatorProof(ctx.included, claimed, c.channel, c.binding, auth.Hash)
+	proof, ok := initiatorProof(ctx.included, claimed, c.binding)
+	if ok && !proofNamesThis(proof, auth.Hash) {
+		ok = false // K-1/K-2: a proof naming another binding or other declarations
+	}
 	if !ok {
 		return errOutcome(401, "authentication_failed", "")
 	}
@@ -205,14 +207,9 @@ func (h connectHandler) authenticate(ctx *dispatchCtx) outcome {
 // initiatorProof finds §4.6 step 1's proof in `included`: "the included proof" (§4.6
 // step 1, §4.7 0.8.3.26) is exactly one session-proof — zero or two-plus fail closed,
 // even when one of several would pass — and it must have role "initiator", the claimed
-// peer_id, this session's binding value as its binding and — K-1 — the binding this
-// session runs as its channel (a mismatch is a failed proof). A proof is valid only
-// under its own session's keys (§4.6), so a session with no binding (an in-process
-// dispatch) has none.
-//
-// K-2 (SPIKE plain §1): its `declarations` is the content hash of the `authenticate`
-// params it arrived with; a mismatch or an absence is a failed proof.
-func initiatorProof(included Included, claimed, channel string, h, declarations []byte) (Entity, bool) {
+// peer_id and this session's h as its binding. A proof is valid only under its own
+// session's keys (§4.6), so a session with no binding (an in-process dispatch) has none.
+func initiatorProof(included Included, claimed string, h []byte) (Entity, bool) {
 	if len(h) == 0 {
 		return Entity{}, false
 	}
@@ -230,12 +227,7 @@ func initiatorProof(included Included, claimed, channel string, h, declarations 
 	role, _ := proof.Text("role")
 	pid, _ := proof.Text("peer_id")
 	b, _ := proof.Bytes("binding")
-	ch, _ := proof.Text("channel")
-	d, dok := proof.Bytes("declarations")
-	if !dok || !bytesEqual(d, declarations) {
-		return Entity{}, false
-	}
-	if role == "initiator" && pid == claimed && bytesEqual(b, h) && ch == channel && channel != "" {
+	if role == "initiator" && pid == claimed && bytesEqual(b, h) {
 		return proof, true
 	}
 	return Entity{}, false
@@ -1063,7 +1055,7 @@ func (h capabilityHandler) configure(ctx *dispatchCtx) outcome {
 	// BEFORE (until 2026-10-12): the caller's params were stored verbatim.
 	var pairs []cbor.Pair
 	for _, kv := range params.Data.Map {
-		if kv.Key.Kind == cbor.KindText && (kv.Key.Text == "expires_at" || kv.Key.Text == "parent") {
+		if kv.Key.Kind == cbor.KindText && (kv.Key.Text == "expires_at" || kv.Key.Text == "parent" || kv.Key.Text == "minted_under") {
 			continue
 		}
 		pairs = append(pairs, kv)
@@ -1077,7 +1069,7 @@ func (h capabilityHandler) configure(ctx *dispatchCtx) outcome {
 			}
 			pairs = append(pairs, cbor.Entry("expires_at", cbor.Uint(ex)))
 		}
-		pairs = append(pairs, cbor.Entry("parent", cbor.Bytes(ctx.callerCap.Hash)))
+		pairs = append(pairs, cbor.Entry("minted_under", cbor.Bytes(ctx.callerCap.Hash)))
 	}
 	entry := mustEntity("system/capability/policy-entry", cbor.NewMap(pairs...))
 	path := "/" + p.localPeer + "/system/capability/policy/" + pp
@@ -1177,8 +1169,9 @@ func (h handlersHandler) register(ctx *dispatchCtx) outcome {
 
 	// (3a) the self-issued handler grant, minted (not yet bound). Revision 14 S-15
 	// rules 2–3 (B2): a grant minted at a caller's request carries `expires_at` = the
-	// presented capability's (none if it has none) and `parent` = its content hash, set
-	// by the peer. The peer's own registration carries neither.
+	// presented capability's (none if it has none) and `minted_under` = its content hash
+	// (B C-10: the field was `parent` until 2026-10-15), set by the peer. The peer's own
+	// registration carries neither.
 	var parentH []byte
 	var expiry *uint64
 	createdAt := nowMillis()
@@ -1193,7 +1186,7 @@ func (h handlersHandler) register(ctx *dispatchCtx) outcome {
 			expiry = &ex
 		}
 	}
-	token, sig := p.mintTokenAt(createdAt, p.identity.IdentityHash(), grantScope, parentH, expiry)
+	token, sig := p.mintTokenMintedUnder(createdAt, p.identity.IdentityHash(), grantScope, parentH, expiry)
 
 	// Every path register binds is checked against the handlers handler's own grant
 	// FIRST, so a refusal writes nothing (B1). The presented chain is persisted with it

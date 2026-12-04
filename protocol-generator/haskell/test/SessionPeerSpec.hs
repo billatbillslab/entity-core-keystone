@@ -3,9 +3,10 @@
 -- | S2/S4/S6 of the M1 session round, in process, through the peer's real
 -- 'dispatch' and the session-frame builders (core 0.8.3.26).
 --
---   * §4.2a — SPIKE (carried-request DRAFT 2): 0.8.3.26's 401 not_session_author is
---     DELETED. @author@ ≠ the session's peer makes the request CARRIED: it must carry
---     @expires_at@ (400 invalid_request without one), refused after the address gate.
+--   * §4.2a — a session carries only frames its peer authored: @author@ ≠ the
+--     session's peer is 401 not_session_author, AFTER the address gate (§4.7's
+--     address table: invalid_path → foreign namespace / audience → not_session_author
+--     → §5.2a) and BEFORE the signature check.
 --   * §3.2 — @audience@ is required with @author@ and ≠ the local peer is 400.
 --   * §4.7 — the initiator's eight checks on the responder's first frame.
 --   * §4.4 — the initiator's @authenticate@ carries its grant; renew counts against
@@ -19,7 +20,7 @@
 --     401 authentication_failed.
 --
 -- PLANTS (each must redden a named example):
---   A1 drop the carried-request expiry check          → "(A1)"
+--   A1 drop the not_session_author check            → "(A1)"
 --   A2 check session authorship before the address  → "(A2)", "(A3)"
 --   A3 accept an authored request with no audience  → "(A5)"
 --   V* skip any one of §4.7's checks                → the matching "(V…)" row
@@ -91,13 +92,26 @@ stranger = seedIdentity 0x77
 -- | The responder's first frame with one entity rewritten: @f@ over each entity of
 -- the given type (re-hashed), and the proof re-signed only when @resign@.
 firstFrame :: H -> BS.ByteString -> IO Envelope
-firstFrame h = responderFirstFrame (hPeer h) ChanEcs
+firstFrame h = responderFirstFrame (hPeer h)
 
 retype :: Text -> (Value -> Value) -> Envelope -> Envelope
 retype ty f env =
   let g e = if entType e == ty then makeEntity (entType e) (f (entData e)) else e
       root = g (envRoot env)
    in Envelope root [(entHash e', e') | (_, e) <- envIncluded env, let e' = g e]
+
+-- | Replace the first frame's session proof by @f@ of its data, RE-SIGNED by the
+-- responder (the peer under test), so the mutant differs only in what @f@ changed.
+resignProof :: H -> (Value -> Value) -> Envelope -> Envelope
+resignProof h f env =
+  let me = peerIdentity (hPeer h)
+      old = case [e | (_, e) <- envIncluded env, entType e == "system/protocol/connect/session-proof"] of
+        (e : _) -> e
+        [] -> error "resignProof: the frame carries no session proof"
+      proof = makeEntity "system/protocol/connect/session-proof" (f (entData old))
+      sgn = signEntity me proof
+      kept = [(k, e) | (k, e) <- envIncluded env, entType e `notElem` ["system/protocol/connect/session-proof", "system/signature"]]
+   in env {envIncluded = kept ++ [(entHash proof, proof), (entHash sgn, sgn)]}
 
 setK :: Text -> Value -> Value -> Value
 setK k v (VMap kvs) = VMap ([(kk, vv) | (kk, vv) <- kvs, kk /= VText k] ++ [(VText k, v)])
@@ -113,10 +127,9 @@ spec = describe "S2/S4/S6: the session's peer, audience, the responder's frame, 
     it "(A0) antecedent: the session's own peer, audience this peer -> 200" $ do
       h <- newH True
       echoBy h (hClient h) (Just (peerLocal (hPeer h))) (relPath h "system/validate/echo") `shouldReturn` (200, Nothing)
-    -- Spike (carried-request DRAFT 2 §3): was 401 not_session_author (0.8.3.26).
-    it "(A1) author ≠ the session's peer, no expires_at -> 400 invalid_request (a carried request carries its expiry)" $ do
+    it "(A1) author ≠ the session's peer, everything else valid -> 401 not_session_author" $ do
       h <- newH True
-      echoBy h stranger (Just (peerLocal (hPeer h))) (relPath h "system/validate/echo") `shouldReturn` (400, Just "invalid_request")
+      echoBy h stranger (Just (peerLocal (hPeer h))) (relPath h "system/validate/echo") `shouldReturn` (401, Just "not_session_author")
     it "(A2) author ≠ the session's peer AND an invalid path -> 400 invalid_path (the address first)" $ do
       h <- newH True
       echoBy h stranger (Just (peerLocal (hPeer h))) "/foo/system/validate/echo" `shouldReturn` (400, Just "invalid_path")
@@ -138,7 +151,7 @@ spec = describe "S2/S4/S6: the session's peer, audience, the responder's frame, 
 
   describe "§4.7 the initiator's eight checks on the responder's first frame" $ do
     let h0 = testBinding
-        verify h env = verifyResponderFrame ChanEcs h0 (Just (peerLocal (hPeer h))) env
+        verify h env = verifyResponderFrame h0 (Just (peerLocal (hPeer h))) env
         isLeftE = either (const True) (const False)
     it "(V0) antecedent: the responder's own first frame verifies, naming it" $ do
       h <- newH False
@@ -151,7 +164,7 @@ spec = describe "S2/S4/S6: the session's peer, audience, the responder's frame, 
     it "(V2) the proof's peer_id is not the dialed peer (a dial naming another peer)" $ do
       h <- newH False
       env <- firstFrame h h0
-      isLeftE (verifyResponderFrame ChanEcs h0 (Just (idPeerId stranger)) env) `shouldBe` True
+      isLeftE (verifyResponderFrame h0 (Just (idPeerId stranger)) env) `shouldBe` True
     it "(V3) no included system/peer whose peer_id_of is the proof's" $ do
       h <- newH False
       env <- firstFrame h h0
@@ -165,7 +178,27 @@ spec = describe "S2/S4/S6: the session's peer, audience, the responder's frame, 
       h <- newH False
       env <- firstFrame h h0
       isLeftE (verify h (retype "system/protocol/connect/session-proof" (setK "role" (VText "initiator")) env)) `shouldBe` True
-      isLeftE (verifyResponderFrame ChanEcs (BS.replicate 32 0x01) (Just (peerLocal (hPeer h))) env) `shouldBe` True
+      isLeftE (verifyResponderFrame (BS.replicate 32 0x01) (Just (peerLocal (hPeer h))) env) `shouldBe` True
+    -- K-1 / K-2 (core channel proposal §3, go 03e8b27): the responder's proof names
+    -- its binding and covers the hello it is sent with. A mismatch fails; ABSENCE is
+    -- accepted until the trigger is named (emit first, enforce second). Each mutant
+    -- proof is RE-SIGNED by the responder, so only the field under test differs.
+    it "(K0) the responder's own proof carries channel \"ecs\" and the hello's hash" $ do
+      h <- newH False
+      env <- firstFrame h h0
+      let proof = head' [e | (_, e) <- envIncluded env, entType e == "system/protocol/connect/session-proof"]
+      (field proof "channel", bytesField proof "declarations") `shouldBe` (Just (VText "ecs"), Just (entHash (envRoot env)))
+    it "(K1) a re-signed proof naming another channel -> refused; one naming none -> accepted" $ do
+      h <- newH False
+      env <- firstFrame h h0
+      isLeftE (verify h (resignProof h (setK "channel" (VText "tls13")) env)) `shouldBe` True
+      fmap remotePeerId (verify h (resignProof h (dropK "channel") env)) `shouldBe` Right (peerLocal (hPeer h))
+    it "(K2) a hello altered under its proof -> refused; a proof with no declarations -> accepted" $ do
+      h <- newH False
+      env <- firstFrame h h0
+      let altered = env {envRoot = makeEntity "system/protocol/connect/hello" (setK "timestamp" (VUInt 7) (entData (envRoot env)))}
+      isLeftE (verify h altered) `shouldBe` True
+      fmap remotePeerId (verify h (resignProof h (dropK "declarations") env)) `shouldBe` Right (peerLocal (hPeer h))
     it "(V6) the signature over the proof is absent, or by another key" $ do
       h <- newH False
       env <- firstFrame h h0
@@ -190,7 +223,7 @@ spec = describe "S2/S4/S6: the session's peer, audience, the responder's frame, 
       a <- newH False
       b <- newH False
       let remoteB = Remote (peerLocal (hPeer b)) (idIdentityHash (hOwner b)) (idPeerEntity (hOwner b))
-      env <- initiatorAuthenticate (hPeer a) ChanEcs testBinding remoteB "ia"
+      env <- initiatorAuthenticate (hPeer a) testBinding remoteB "ia"
       conn <- newConn
       writeIORef (connBinding conn) testBinding
       answer <$> dispatch (hPeer b) conn env `shouldReturn` (200, Nothing)
@@ -201,7 +234,7 @@ spec = describe "S2/S4/S6: the session's peer, audience, the responder's frame, 
       a <- newH False
       b <- newH False
       let remoteB = Remote (peerLocal (hPeer b)) (idIdentityHash (hOwner b)) (idPeerEntity (hOwner b))
-      env <- initiatorAuthenticate (hPeer a) ChanEcs testBinding remoteB "ia"
+      env <- initiatorAuthenticate (hPeer a) testBinding remoteB "ia"
       conn <- newConn
       writeIORef (connBinding conn) (BS.replicate 32 0x01)
       answer <$> dispatch (hPeer b) conn env `shouldReturn` (401, Just "authentication_failed")
@@ -278,7 +311,7 @@ spec = describe "S2/S4/S6: the session's peer, audience, the responder's frame, 
   describe "M1 cohort alignment (0.8.3.26)" $ do
     let authOn a b binding = do
           let remoteB = Remote (peerLocal (hPeer b)) (idIdentityHash (hOwner b)) (idPeerEntity (hOwner b))
-          env <- initiatorAuthenticate (hPeer a) ChanEcs testBinding remoteB "ia"
+          env <- initiatorAuthenticate (hPeer a) testBinding remoteB "ia"
           conn <- newConn
           writeIORef (connBinding conn) binding
           pure (env, conn)
@@ -289,7 +322,6 @@ spec = describe "S2/S4/S6: the session's peer, audience, the responder's frame, 
                 [ (VText "role", VText "initiator")
                 , (VText "peer_id", VText (peerLocal (hPeer a)))
                 , (VText "binding", VBytes (BS.replicate 32 0x02))
-                , (VText "channel", VText "ecs")
                 ]
             )
     -- §4.6 step 1 / §4.7 0.8.3.26: "the included proof" — exactly one, fail closed.
@@ -319,7 +351,7 @@ spec = describe "S2/S4/S6: the session's peer, audience, the responder's frame, 
           two = env {envIncluded = envIncluded env ++ [(entHash pr, pr)]}
           none = env {envIncluded = [(k, e) | (k, e) <- envIncluded env, entType e /= "system/protocol/connect/session-proof"]}
           isLeftE = either (const True) (const False)
-      map (isLeftE . verifyResponderFrame ChanEcs testBinding (Just (peerLocal (hPeer h)))) [two, none] `shouldBe` [True, True]
+      map (isLeftE . verifyResponderFrame testBinding (Just (peerLocal (hPeer h)))) [two, none] `shouldBe` [True, True]
     -- Close-out B, C-14: a non-connect EXECUTE with no author is 401
     -- authentication_failed (§5.2's signature step), after the address gate.
     let unauthored h uri = do
