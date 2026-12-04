@@ -68,6 +68,7 @@ proofFor h set sign =
             [ ("role", VText "initiator")
             , ("peer_id", VText (idPeerId cl))
             , ("binding", VBytes testBinding)
+            , ("channel", VText "ecs")
             ]
             set
             []
@@ -91,7 +92,7 @@ authWith h sign set dropped =
             ]
             set
             dropped
-   in (auth, proofFor h [] sign)
+   in (auth, proofFor h [("declarations", VBytes (entHash auth))] sign)
 
 -- | One connect EXECUTE (no author, no capability) through dispatch on the test
 -- session; answers (status, code). @(-1, Nothing)@ is "no frame".
@@ -217,11 +218,20 @@ spec = describe "S2: authenticate on the session — §4.7's refusal order, §4.
     let bad set = do
           h <- fresh
           let (a, _) = authWith h True [] []
-          run h "authenticate" a (proofFor h set True) `shouldReturn` (401, Just "authentication_failed")
+          run h "authenticate" a (proofFor h (set ++ [("declarations", VBytes (entHash a))]) True) `shouldReturn` (401, Just "authentication_failed")
           isEstablished h `shouldReturn` False
     it "binding: another session's h" $ bad [("binding", VBytes (BS.replicate 32 0x69))]
     it "role: a reflected responder proof" $ bad [("role", VText "responder")]
     it "peer_id: another peer's" $ bad [("peer_id", VText (idPeerId (seedIdentity 0x63)))]
+    -- K-2 (spike, channel DRAFT 3): the proof covers the declarations it is sent with
+    it "(K-2) declarations: another authenticate's hash" $ bad [("declarations", VBytes (BS.cons 0x00 (BS.replicate 32 0x6a)))]
+    -- 0.8.3.27 §4.6 step 1: "A proof with no channel or no declarations fails this
+    -- step, on every binding" (accepted on ecs until the fold, behind the switch)
+    it "(K-2) declarations: absent -> 401 on ecs (the fold)" $ do
+      h <- fresh
+      let (a, _) = authWith h True [] []
+      run h "authenticate" a (proofFor h [] True) `shouldReturn` (401, Just "authentication_failed")
+      isEstablished h `shouldReturn` False
     it "no proof at all" $ do
       h <- fresh
       let (a, _) = authWith h True [] []
@@ -232,7 +242,7 @@ spec = describe "S2: authenticate on the session — §4.7's refusal order, §4.
     runAuth h (authWith h False [] []) `shouldReturn` (401, Just "authentication_failed")
     g <- fresh
     let (a, _) = authWith g True [] []
-        proofs = proofFor g [] False
+        proofs = proofFor g [("declarations", VBytes (entHash a))] False
         others = map (signEntity (seedIdentity 0x63)) proofs
     run g "authenticate" a (proofs ++ others) `shouldReturn` (401, Just "authentication_failed")
 
@@ -240,7 +250,7 @@ spec = describe "S2: authenticate on the session — §4.7's refusal order, §4.
     h <- fresh
     let otherPid = idPeerId (seedIdentity 0x63)
         (a, _) = authWith h True [("peer_id", VText otherPid)] []
-    run h "authenticate" a (proofFor h [("peer_id", VText otherPid)] True) `shouldReturn` (401, Just "identity_mismatch")
+    run h "authenticate" a (proofFor h [("peer_id", VText otherPid), ("declarations", VBytes (entHash a))] True) `shouldReturn` (401, Just "identity_mismatch")
 
   it "(15) renew on an established session delivers a grant; a second authenticate stays 409" $ do
     e <- established

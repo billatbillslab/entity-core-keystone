@@ -95,7 +95,8 @@ func peerIDDecodes(s string) (entitycore.PeerID, bool) {
 //	             not admit, a key_types set excluding ours, a public_key of the wrong
 //	             length → 400 unsupported_key_type
 //	§4.6 1       the included proof: role "initiator", peer_id = authenticate.peer_id,
-//	             binding = our h → else 401 authentication_failed
+//	             binding = our binding value, channel = the binding this session
+//	             runs (K-1) → else 401 authentication_failed
 //	§4.6 2       a signature over the proof by the identity built from {public_key,
 //	             key_type}, verifying → else 401 authentication_failed
 //	§4.6 3       peer_id derived from public_key → else 401 identity_mismatch
@@ -173,10 +174,7 @@ func (h connectHandler) authenticate(ctx *dispatchCtx) outcome {
 		return errOutcome(400, "unsupported_key_type", "")
 	}
 	// §4.6 step 1: session binding.
-	proof, ok := initiatorProof(ctx.included, claimed, c.binding)
-	if ok && !proofNamesThis(proof, auth.Hash) {
-		ok = false // K-1/K-2: a proof naming another binding or other declarations
-	}
+	proof, ok := initiatorProof(ctx.included, claimed, c.channel, c.binding, auth.Hash)
 	if !ok {
 		return errOutcome(401, "authentication_failed", "")
 	}
@@ -207,9 +205,15 @@ func (h connectHandler) authenticate(ctx *dispatchCtx) outcome {
 // initiatorProof finds §4.6 step 1's proof in `included`: "the included proof" (§4.6
 // step 1, §4.7 0.8.3.26) is exactly one session-proof — zero or two-plus fail closed,
 // even when one of several would pass — and it must have role "initiator", the claimed
-// peer_id and this session's h as its binding. A proof is valid only under its own
-// session's keys (§4.6), so a session with no binding (an in-process dispatch) has none.
-func initiatorProof(included Included, claimed string, h []byte) (Entity, bool) {
+// peer_id, this session's binding value as its binding and — K-1 — the binding this
+// session runs as its channel (a mismatch is a failed proof). A proof is valid only
+// under its own session's keys (§4.6), so a session with no binding (an in-process
+// dispatch) has none.
+//
+// Its `declarations` is the content hash of the `authenticate` params it arrived with.
+// A mismatch fails, and so does an absence of either field, on every binding (§4.6
+// step 1, core 0.8.3.27; proofNamesThis).
+func initiatorProof(included Included, claimed, channel string, h, declarations []byte) (Entity, bool) {
 	if len(h) == 0 {
 		return Entity{}, false
 	}
@@ -227,7 +231,7 @@ func initiatorProof(included Included, claimed string, h []byte) (Entity, bool) 
 	role, _ := proof.Text("role")
 	pid, _ := proof.Text("peer_id")
 	b, _ := proof.Bytes("binding")
-	if role == "initiator" && pid == claimed && bytesEqual(b, h) {
+	if role == "initiator" && pid == claimed && bytesEqual(b, h) && channel != "" && proofNamesThis(proof, channel, declarations) {
 		return proof, true
 	}
 	return Entity{}, false
@@ -1476,10 +1480,16 @@ func (h dispatchOutboundHandler) handleOp(op string, ctx *dispatchCtx) outcome {
 		}
 		return errOutcome(503, "connection_broken", "the section 6.11 reentry connection closed before the response")
 	}
-	status, _ := env.Root.Uint("status")
+	// §6.12 (core 0.8.3.27): a response "received, accepted by §3.3's tests, and
+	// malformed" — a required field (§3.3: request_id, status, result) missing, or an
+	// error status with no `code` — is 502 protocol_error. One that FAILS §3.3's tests
+	// never reaches here: the transport discarded it and the deadline runs on.
+	// BEFORE (2026-10-16): a missing status read as 0 and a missing result as {}.
+	status, hasStatus := env.Root.Uint("status")
 	resultCbor, hasResult := env.Root.Field("result")
-	if !hasResult {
-		resultCbor = emptyMap()
+	_, hasID := env.Root.Text("request_id")
+	if !hasStatus || !hasResult || !hasID || (status >= 400 && !resultHasCode(resultCbor)) {
+		return errOutcome(502, "protocol_error", "the reentry response is malformed")
 	}
 	return okOutcome(mustEntity("primitive/any", cbor.NewMap(
 		cbor.Entry("status", cbor.Uint(status)),
@@ -1488,6 +1498,17 @@ func (h dispatchOutboundHandler) handleOp(op string, ctx *dispatchCtx) outcome {
 }
 
 // ── small helpers ───────────────────────────────────────────────────────────
+
+// resultHasCode: an error response's `result` is a system/protocol/error entity
+// carrying a text `code` (§3.3).
+func resultHasCode(result cbor.Value) bool {
+	data, ok := MapField(result, "data")
+	if !ok {
+		return false
+	}
+	c, ok := MapField(data, "code")
+	return ok && c.Kind == cbor.KindText && c.Text != ""
+}
 
 func contains(ss []string, want string) bool {
 	for _, s := range ss {

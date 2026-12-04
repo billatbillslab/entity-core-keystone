@@ -69,6 +69,9 @@ func TestPlainSessionLoopback(t *testing.T) {
 
 // K-2 at the responder, every binding: a proof whose declarations is not the hash of
 // the authenticate it arrived with — or that has none — is 401 authentication_failed.
+// An absent `declarations` fails on every binding (§4.6 step 1, core 0.8.3.27).
+// BEFORE (2026-10-16): absentStatus read FoldTrigger, and absence passed over ecs/tls13.
+
 func TestK2ResponderRefusesOtherDeclarations(t *testing.T) {
 	for _, ch := range threeChannels {
 		p, err := NewPeer(fixedSeed(0x70))

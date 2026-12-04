@@ -624,7 +624,11 @@ the enforcement point. Moved verbatim out of `AGENTS.md`; the dated session diar
   `tools/spike/build-hosts.sh`), and `tools/spike/plain-check-interop.sh` on the main-line hosts is 10 of 12 —
   both cross-library `tls13` pairs fail on the proof's binding, every `ecs` and `plain` pair passes. It fails
   closed (no session), so it is an interop gap, not a hole. Candidate for a gate: that driver over the main-line
-  hosts, in the M1 re-pin checklist.
+  hosts, in the M1 re-pin checklist. **Third stack, 2026-10-16 (K-30, swift on system OpenSSL 3.5.8):** its
+  exporter equals RFC 8446 §7.5 *with* `Hash("")` (recomputed from its own key log, and reproducing the shared
+  vector with its own TLS13-KDF), and swift↔go `tls13` is 12/12 both directions. **The plant shows the shape
+  exactly:** a wrong exporter context planted in swift leaves swift↔swift 12/12 and fails both swift↔go pairs at
+  setup on the proof's binding. A same-stack pair is not evidence about the exporter; only the cross-stack pair is.
 - **A new check on the CALLER's side locks out every counterpart that has not built the sender's side yet
   (2026-10-15, F113).** The `plain` spike made both M1 spike peers discard unsigned responses (§3a). Against go's
   oracle at `03e8b27` both went from 3 F to 9 F: the six were reentry rows, where the peer dials out and the
