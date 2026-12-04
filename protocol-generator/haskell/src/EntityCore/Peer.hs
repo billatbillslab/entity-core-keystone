@@ -28,6 +28,7 @@ module EntityCore.Peer
   , verifyResponsesRef
   , signResponseEnv
   , responseAcceptable
+  , responseSignedBy
   , withFields
   , responderFirstFrame
   , responderFirstFrameAt
@@ -70,6 +71,7 @@ module EntityCore.Peer
 import Control.Concurrent.STM
 import Control.Monad (forM_, when)
 import qualified Data.Map.Strict as Map
+import Crypto.Random (getRandomBytes)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.IORef
@@ -255,6 +257,19 @@ signResponseEnv p mreq (Envelope root inc) = do
 -- discarded.
 responseAcceptable :: Entity -> Envelope -> IO (Either String ByteString)
 responseAcceptable responder env = do
+  signed <- responseSignedBy responder env
+  pure $ case bytesField (envRoot env) "request" of
+    Nothing -> Left "no request (uncorrelated: information only)"
+    Just h
+      | signed -> Right h
+      | otherwise -> Left "no valid responder signature"
+
+-- | §3a's signature half alone: a @system/signature@ over the response root's
+-- content hash by @responder@, in @included@, that verifies ('True' with caller
+-- verification off). The @request_id@-only match of a refusal that names no
+-- @request@ (carried-request DRAFT 3 §3a, F114) needs it without the @request@ test.
+responseSignedBy :: Entity -> Envelope -> IO Bool
+responseSignedBy responder env = do
   verify <- readIORef verifyResponsesRef
   let root = envRoot env
       sigOk s =
@@ -262,12 +277,7 @@ responseAcceptable responder env = do
           && bytesField s "target" == Just (entHash root)
           && bytesField s "signer" == Just (entHash responder)
           && verifySignature s responder
-  pure $ case bytesField root "request" of
-    Nothing -> Left "no request (uncorrelated: information only)"
-    Just h
-      | not verify -> Right h
-      | any (sigOk . snd) (envIncluded env) -> Right h
-      | otherwise -> Left "no valid responder signature"
+  pure (not verify || any (sigOk . snd) (envIncluded env))
 
 -- | Per-session state (§4.2: "Session state is per-session"). The binding @h@
 -- (§4.0) is set by the transport when the key exchange completes; the session's
@@ -572,16 +582,14 @@ outboundDispatch ::
   [Entity] -> -- capability signatures
   Maybe Word64 -> -- per-request deadline, ms (GUIDE-CONFORMANCE §7a.1b); Nothing = none
   IO OutboundResult
--- | A fresh outbound request_id for this connection, taken ATOMICALLY. It was an
--- increment followed by a separate read, so two concurrent sub-dispatches could both
--- read the same n and send the same request_id: the second pending slot replaced the
--- first, one reply reached the wrong caller and the other caller timed out. That is
--- the §6.11(b) reentry cross-talk the oracle's t1_2_concurrent_reentry caught once in
--- about ten runs, 2026-10-01. The race had been there since the initial release.
+-- | A fresh outbound request_id: 16 random bytes, hex. A resend is a new request
+-- (F108, carried-request DRAFT 4 §4.2a), so an id never repeats. It was a counter on
+-- this connection (made atomic after a cross-talk race, 2026-10-01), and a counter
+-- that restarts with each connection gives a resend after a reconnect its first
+-- send's id — over a binding that adds no default expires_at, its first send's bytes,
+-- so a kept answer to the first verifies on the second (go found the same, go 6506c3e).
 nextOutRequestId :: Conn -> IO Text
-nextOutRequestId conn = do
-  n <- atomicModifyIORef' (connOutCounter conn) (\c -> (c + 1, c + 1))
-  pure ("out-" <> T.pack (show n))
+nextOutRequestId _ = hexOf <$> (getRandomBytes 16 :: IO ByteString)
 
 outboundDispatch p conn uri operation params resource mcapability granterPeers capSignatures mdeadline = do
   mSend <- readIORef (connOutbound conn)
