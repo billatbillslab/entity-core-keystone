@@ -1,8 +1,8 @@
 # entity-core-keystone — status
 
-_Updated: 2026-09-27 · oracle pin: the 778-check set `7aa6f3de…` · spec snapshot vendored: **`v0.8.3`** (the released text; `0.8.2.32` was the last four-component mark and `0.8.3` is its text) · spec snapshot implemented: **`0.8.2.31`** on the 26 maintained-tier rows, **`0.8.2.25`** on the other 20_
+_Updated: 2026-12-03 · oracle pin: the 1028-check set `920cb19d…` · spec snapshot vendored: **`v0.8.4`** (the released text) · spec snapshot implemented: **`0.8.4`** on the 5 M1 rows, **`0.8.2.31`** on the other 41. Entries below this line are dated and record the state on their own date; `CONFORMANCE-MATRIX.md` is the current per-peer state._
 
-> **Two spec facts, deliberately apart.** The vendored snapshot is what peers are WRITTEN against; the ORACLE pin is what turns a row red, and it moves on its own schedule. `v0.8.2.28` stays **vendored-and-never-implemented on purpose** — `.29` withdraws text `.28` carries, so a `.28` sweep would implement a shape already retracted. `spec_pin` is gated per peer (`tools/spec-pin-gate.py`).
+> **Two spec facts, deliberately apart.** The vendored snapshot is what peers are WRITTEN against; the ORACLE pin is what turns a row red, and it moves on its own schedule. One released text is vendored, pinned by digest, and moving the pin deletes the old copy (2026-12-03). `spec_pin` is gated per peer (`tools/spec-pin-gate.py`).
 >
 > ⚠ **A `0.8.2.31` pin means SWEPT to `.31`, not that every `.31` rule is implemented.** Six behaviour items are outstanding cohort-wide and **none of them is gated by the pinned 778-check set**, so a `0F` row is silent about all six: `resolve_peer_scope` (0 of 46 name it; not driven), §7a.1b's per-call `deadline_ms` `[MUST]` (**0 of 46** — a wire field, so the name IS the property), §4.6 step 3's binding-not-form test, §4.11's bounded close, tag policy at any nesting depth (`pa-probe` `D5`), and `501`-only-after-`check_permission` (a confidentiality property; the `go` vanguard passes the candidate oracle's check for it, cohort unknown until driven). Enumerated per item in `CONFORMANCE-MATRIX.md` footnote ¹⁴.
 
@@ -701,7 +701,7 @@ evolving as spec amendments run through the generator.
 
 ## Conformance state
 
-> **2026-10-25: tier M1's source is ahead of its pin.** It is built to the next signature amendment. At the current 912-check pin it reads `912 · 4F` on all five rows, and every one of the four failures asserts a rule the amendment withdraws. At the reference implementation's next oracle (`914`, not yet the pin) it reads `1F`, on a WebSocket-listener check the same draft made a SHOULD, which has been reported as an oracle defect. The paragraph below describes the source as it stood on 2026-10-21. See `CONFORMANCE-MATRIX.md`'s ⚠ note.
+> **2026-10-25: tier M1's source is ahead of its pin.** It is built to the fifth draft of the signature amendment. At the current 912-check pin it reads `912 · 5F` on all five rows: four failures assert rules the amendment withdraws, and one compares the `system/signature` type the amendment changes. At the reference implementation's next oracle (`921`, not yet the pin) it reads `0F` on all five. The paragraph below describes the source as it stood on 2026-10-21. See `CONFORMANCE-MATRIX.md`'s ⚠ note.
 
 **46 peers in the tree · 46 measured · 46 at 0-FAIL, at two pins by the tier policy:** tier M1 (5)
 at the current 912-check set `23552437…` (2026-10-21, encrypted-session mode, the session in the core
@@ -968,7 +968,7 @@ verifies no peer behaviour — and until 2026-09-03 no target ran the verificati
 how a tree publishing 46 of 46 could carry 21 failures on two axes simultaneously.
 
 **Where each axis gets its authority.** This matters because keystone **authors no conformance**:
-`GUIDE-CONFORMANCE.md` §7.0 (architecture-owned, pinned `f7d4191d…` in the `v0.8.2.3` manifest)
+`GUIDE-CONFORMANCE.md` §7.0 (architecture-owned, pinned by digest in `tools/oracle-pin.env`)
 names three kinds of artifact — oracle checks authored by `entity-core-go`, fixture corpora authored
 by architecture, and impl-internal unit tests which are "that repo's own concern" — and says
 outright that *"`entity-core-keystone` authors none of these"*, that asking it for a vector *"asks
