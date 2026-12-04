@@ -601,3 +601,17 @@ the enforcement point. Moved verbatim out of `AGENTS.md`; the dated session diar
   and the knob that looks like the refusal may be the abort path.** Enforcement point: `Selftest.lean`
   `chCases` — "a PSK offered at our responder -> a full handshake" and "early data offered at our responder
   -> refused" (both red under the abort configuration, measured).
+- **A BYTE BUDGET CHARGED ON PLAINTEXT IS NOT A BUDGET ON THE INPUT — under `tls13` charge the SOCKET, not
+  the stream.** Found 2026-10-16 in the K-30 reconciliation round on the swift peer. §4.10 (g) counts *"every
+  byte of the session's input from its first, the channel binding's own exchange included"*. Swift's `tls13`
+  responder charged the handshake correctly (the listener's binding-choosing first byte, then every socket
+  read), but after the handshake its frame reader charged only the decrypted transport messages — the same
+  `readRaw(stream, n, budget)` that is exact for `ecs` and `plain`, where the transport messages ARE the
+  socket bytes. Every TLS record's header and tag (22 bytes on a one-frame record, measured), and any record
+  carrying no application data, went uncounted until establishment. Nothing failed: the handshake alone sits
+  far under 64 KiB. **Rule: a bound defined on the input is charged where the input is read — for a binding
+  whose stream is a decryption of the socket, that is the socket read, and the decrypted reader charges
+  nothing.** Enforcement point: `ChannelBindingTests.testT8TheTLSResponderChargesEveryInputByteFromTheFirst`
+  (a relay counts what the responder was sent; the budget must equal it after the handshake and after a
+  frame — red by 1 byte with the first byte uncharged, by 22 with the pre-fix plaintext charging). **The
+  other M1 peers' `tls13` responders were not measured this way** — unknown, not clean.

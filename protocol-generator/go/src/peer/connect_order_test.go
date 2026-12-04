@@ -22,6 +22,7 @@ import (
 
 	entitycore "github.com/entity-core/entity-core-protocol-go"
 	"github.com/entity-core/entity-core-protocol-go/internal/cbor"
+	"github.com/entity-core/entity-core-protocol-go/internal/session"
 )
 
 type rfFixture struct {
@@ -29,6 +30,9 @@ type rfFixture struct {
 	p  *Peer
 	c  *conn
 	me Identity
+	// decl is the content hash of the last authenticate authWith built: what a proof
+	// covers (K-2, SPIKE plain §1).
+	decl []byte
 }
 
 func newRF(t *testing.T) *rfFixture {
@@ -50,7 +54,8 @@ func (f *rfFixture) authWith(sign bool, set map[string]cbor.Value, drop ...strin
 		fields[k] = v
 	}
 	auth := authEntity(fields, drop...)
-	inc := proofIncluded(f.me, f.me.PeerID(), "initiator", f.c.binding)
+	f.decl = auth.Hash
+	inc := proofIncluded(f.me, f.me.PeerID(), "initiator", f.c.binding, f.decl)
 	if !sign {
 		for k, e := range inc {
 			if e.Type == "system/signature" {
@@ -139,8 +144,13 @@ func TestRfAuthenticateStructure(t *testing.T) {
 		"peer_id undecodable":    {map[string]cbor.Value{"peer_id": cbor.Text("0OIl")}, nil},
 		"hash_formats not array": {map[string]cbor.Value{"hash_formats": cbor.Text("ecfv1-sha256")}, nil},
 		"key_types not array":    {map[string]cbor.Value{"key_types": cbor.Uint(1)}, nil},
-		"grant not an entity":    {map[string]cbor.Value{"grant": cbor.Bytes([]byte{1})}, nil},
-		"grant of another type":  {map[string]cbor.Value{"grant": EmptyParams().ToCbor()}, nil},
+		"grant not a map":        {map[string]cbor.Value{"grant": cbor.Bytes([]byte{1})}, nil},
+		"grant with no token":    {map[string]cbor.Value{"grant": cbor.NewMap()}, nil},
+		"grant token not a hash": {map[string]cbor.Value{"grant": cbor.NewMap(cbor.Entry("token", cbor.Bytes([]byte{0, 1})))}, nil},
+		// NTS §2.8: a named-type member is a bare record; an entity envelope wrapping one
+		// has no `token` and is not of the declared type.
+		"grant as an entity envelope": {map[string]cbor.Value{"grant": mustEntity("system/capability/grant",
+			cbor.NewMap(cbor.Entry("token", cbor.Bytes(make([]byte, 33))))).ToCbor()}, nil},
 	} {
 		f := newRF(t)
 		s, c := f.auth(tc.set, tc.drop...)
@@ -233,9 +243,9 @@ func TestRfSessionBinding(t *testing.T) {
 	other, _ := MakeIdentity(fixedSeed(0xA2))
 	for name, inc := range map[string]func(f *rfFixture) Included{
 		"no proof":                func(f *rfFixture) Included { return Included{} },
-		"role responder":          func(f *rfFixture) Included { return proofIncluded(f.me, f.me.PeerID(), "responder", f.c.binding) },
-		"binding of another h":    func(f *rfFixture) Included { return proofIncluded(f.me, f.me.PeerID(), "initiator", randomBytes(32)) },
-		"proof names another key": func(f *rfFixture) Included { return proofIncluded(f.me, other.PeerID(), "initiator", f.c.binding) },
+		"role responder":          func(f *rfFixture) Included { return proofIncluded(f.me, f.me.PeerID(), "responder", f.c.binding, f.decl) },
+		"binding of another h":    func(f *rfFixture) Included { return proofIncluded(f.me, f.me.PeerID(), "initiator", randomBytes(32), f.decl) },
+		"proof names another key": func(f *rfFixture) Included { return proofIncluded(f.me, other.PeerID(), "initiator", f.c.binding, f.decl) },
 	} {
 		f := newRF(t)
 		a, _ := f.authWith(true, nil)
@@ -249,7 +259,7 @@ func TestRfSessionBinding(t *testing.T) {
 	f := newRF(t)
 	f.c = &conn{}
 	a, _ := f.authWith(true, nil)
-	s, c := f.run("authenticate", a, proofIncluded(f.me, f.me.PeerID(), "initiator", nil))
+	s, c := f.run("authenticate", a, proofIncluded(f.me, f.me.PeerID(), "initiator", nil, f.decl))
 	f.want("no session (no binding)", s, c, 401, "authentication_failed")
 }
 
@@ -260,10 +270,10 @@ func TestRfSessionBinding(t *testing.T) {
 func TestRfExactlyOneSessionProof(t *testing.T) {
 	for name, second := range map[string]func(f *rfFixture) Included{
 		"a valid proof and one binding another h": func(f *rfFixture) Included {
-			return proofIncluded(f.me, f.me.PeerID(), "initiator", randomBytes(32))
+			return proofIncluded(f.me, f.me.PeerID(), "initiator", randomBytes(32), f.decl)
 		},
 		"a valid proof and one with role responder": func(f *rfFixture) Included {
-			return proofIncluded(f.me, f.me.PeerID(), "responder", f.c.binding)
+			return proofIncluded(f.me, f.me.PeerID(), "responder", f.c.binding, f.decl)
 		},
 	} {
 		f := newRF(t)
@@ -296,7 +306,7 @@ func TestRfProofOfPossession(t *testing.T) {
 
 	g := newRF(t)
 	a, _ = g.authWith(true, nil)
-	inc = proofIncluded(other, g.me.PeerID(), "initiator", g.c.binding) // signed by another key
+	inc = proofIncluded(other, g.me.PeerID(), "initiator", g.c.binding, g.decl) // signed by another key
 	s, c = g.run("authenticate", a, inc)
 	g.want("proof signed by another key", s, c, 401, "authentication_failed")
 
@@ -326,7 +336,7 @@ func TestRfIdentityBinding(t *testing.T) {
 	other, _ := MakeIdentity(fixedSeed(0xA2))
 	f := newRF(t)
 	a, _ := f.authWith(true, map[string]cbor.Value{"peer_id": cbor.Text(other.PeerID())})
-	s, c := f.run("authenticate", a, proofIncluded(f.me, other.PeerID(), "initiator", f.c.binding))
+	s, c := f.run("authenticate", a, proofIncluded(f.me, other.PeerID(), "initiator", f.c.binding, f.decl))
 	f.want("peer_id of another key", s, c, 401, "identity_mismatch")
 	g := newRF(t)
 	a, inc := g.authWith(false, map[string]cbor.Value{"peer_id": cbor.Text(other.PeerID())})
@@ -335,7 +345,7 @@ func TestRfIdentityBinding(t *testing.T) {
 			delete(inc, k)
 		}
 	}
-	inc.Add(legacyProof("initiator", other.PeerID(), g.c.binding))
+	inc.Add(sessionProof(session.ChannelECS, "initiator", other.PeerID(), g.c.binding, g.decl))
 	s, c = g.run("authenticate", a, inc)
 	g.want("peer_id of another key AND unsigned", s, c, 401, "authentication_failed")
 }
@@ -345,7 +355,7 @@ func TestRfIdentityBinding(t *testing.T) {
 func TestRfAuthenticateEstablishes(t *testing.T) {
 	f := newRF(t)
 	grant := mustEntity("system/capability/grant", cbor.NewMap(cbor.Entry("token", cbor.Bytes(make([]byte, 33)))))
-	a, inc := f.authWith(true, map[string]cbor.Value{"grant": grant.ToCbor()})
+	a, inc := f.authWith(true, map[string]cbor.Value{"grant": grant.Data})
 	out := connectHandler{f.p}.handleOp("authenticate", &dispatchCtx{exec: MakeExecute("rf", "system/protocol/connect", "authenticate", a), conn: f.c, included: inc})
 	if out.status != 200 || out.result.Type != "system/capability/grant" || len(out.included) != 3 {
 		t.Fatalf("authenticate: %d %s (%d included)", out.status, out.result.Type, len(out.included))

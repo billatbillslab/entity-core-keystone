@@ -30,6 +30,7 @@ the enforcement point. Moved verbatim out of `AGENTS.md`; the dated session diar
 - THE §2.4a NEGATIVE HALF NEEDS A CONSTRUCTOR, NOT AN ASSERTION — a refusal observed through the raw primitive is the bypass the rule exists to forbid
 - TWO SITES FOR ONE REFUSAL, AND ONLY THE ONE THAT RUNS FIRST IS OBSERVABLE — so correcting the other is a measurable NO-OP that reads as "the fix did not work."
 - THE TWO ML-KEM PROVIDERS UNDER THE C-ABI, AS MEASURED — seed formats, the ek check, and where an NNhfs implementation diverges
+- A MEMBER TYPED BY A NAMED `type_ref` IS A BARE RECORD, NEVER AN ENTITY ENVELOPE — and a peer whose client and server share the mistake passes every test it runs against itself
 
 ---
 
@@ -620,15 +621,24 @@ the enforcement point. Moved verbatim out of `AGENTS.md`; the dated session diar
   claims; a binding value is only known correct against a second implementation.** **Enforcement:**
   `tools/spike/tls13-interop.sh` (cross-library pairs, both directions); before any peer's `tls13` is called
   done, run it against the go peer. **`tls13` left the spike branch on 2026-10-16 (K-29-1) and the instrument
-  caught it again:** `dev`'s haskell builds STOCK `tls` 2.4.3 (the patch lives only in the spike's
-  `tools/spike/build-hosts.sh`), and `tools/spike/plain-check-interop.sh` on the main-line hosts is 10 of 12 —
-  both cross-library `tls13` pairs fail on the proof's binding, every `ecs` and `plain` pair passes. It fails
-  closed (no session), so it is an interop gap, not a hole. Candidate for a gate: that driver over the main-line
-  hosts, in the M1 re-pin checklist. **Third stack, 2026-10-16 (K-30, swift on system OpenSSL 3.5.8):** its
-  exporter equals RFC 8446 §7.5 *with* `Hash("")` (recomputed from its own key log, and reproducing the shared
-  vector with its own TLS13-KDF), and swift↔go `tls13` is 12/12 both directions. **The plant shows the shape
-  exactly:** a wrong exporter context planted in swift leaves swift↔swift 12/12 and fails both swift↔go pairs at
-  setup on the proof's binding. A same-stack pair is not evidence about the exporter; only the cross-stack pair is.
+  caught it again:** `dev`'s haskell then built STOCK `tls` 2.4.3 and main-line interop was 10 of 12 (both
+  cross-library `tls13` pairs failed closed on the proof's binding). **Closed the same day by the operator's
+  decision to CARRY the fix, not file it upstream:** `containers/ghc-toolchain/` fetches the Hackage tarball,
+  verifies its sha256 (`a2dd0f85…c551`), applies `patches/tls-2.4.3-f104-exporter-hash-empty.patch` and keeps the
+  pristine tarball beside the patched tree; the peer's `cabal.project` lists `/opt/vendor/tls-2.4.3-f104` as a
+  LOCAL package (not optional — outside the image it fails to resolve instead of building stock). Main-line
+  interop, `plain-check-interop.sh`, is 12 of 12; the same host on stock `tls` is 2 of 4 on `tls13`. **Enforcement:**
+  `test/ExporterVectorSpec.hs` replays `tools/spike/tls13-vector/tls13-exporter-vector.json`'s initiator records through the
+  package (in-memory backend, the vector's `debugSeed`) and pins the exporter; built against stock 2.4.3 its V1
+  row is red with the stock value `a407ee27…`. **A stack upgrade must re-run it** — the patch is pinned to 2.4.3's
+  `Context.hs` and the image build fails closed (two greps) if it stops applying.
+  **Third stack, 2026-10-16 (K-30): system OpenSSL 3.5.7/3.5.8 under lean, ocaml and swift.** Each one's exporter
+  equals RFC 8446 §7.5 *with* `Hash("")` (recomputed from its own key log; the shared vector's `f0add952…`
+  reproduced from its exporter secret), and each ↔ go `tls13` passes both directions. **The plant shows the shape
+  exactly:** a wrong exporter context planted in swift (and in ocaml) left the same-stack pair green and failed both
+  ↔go pairs at setup on the proof's binding. A same-stack pair is not evidence about the exporter; only the
+  cross-stack pair is — and three of our five peers share one stack, so a defect in OpenSSL's exporter would show
+  only on their pairs with go and haskell.
 - **A new check on the CALLER's side locks out every counterpart that has not built the sender's side yet
   (2026-10-15, F113).** The `plain` spike made both M1 spike peers discard unsigned responses (§3a). Against go's
   oracle at `03e8b27` both went from 3 F to 9 F: the six were reentry rows, where the peer dials out and the
@@ -663,3 +673,20 @@ the enforcement point. Moved verbatim out of `AGENTS.md`; the dated session diar
   **Enforcement point:** `TestAnEnvelopeWithNoEntriesHasNoIncluded` (Go spike) with plant P9 in
   `tools/spike/k29/go-plants.py`; owed on M1 with the carry. To read another seat's bytes, a transparent `plain`
   relay logs its frames (`tools/spike/k29/relay.py`): a pass on a row that sends the form is not evidence of them.
+
+- **A MEMBER TYPED BY A NAMED `type_ref` IS A BARE RECORD, NEVER AN ENTITY ENVELOPE — and a peer whose
+  client and server share the mistake passes every test it runs against itself** (2026-10-16). §3.8 types
+  `authenticate.grant` as `{type_ref: "system/capability/grant"}`. NTS §2.8 is explicit: a named `type_ref`
+  is a flat record `{token}`; only `type_ref: "core/entity"` is an envelope `{type, data, content_hash}`,
+  and implementations MUST NOT wrap the first as the second. Four of the five M1 peers (go, haskell, lean,
+  ocaml) sent `grant` as an envelope and their servers accepted only that; swift alone had it right. Each
+  peer's own suite was green because its test fixtures were built with its own encoder, and go's `-check`
+  client sends no `grant`, so the interop matrix showed it only as *swift server × {haskell, lean, ocaml}
+  client = SETUP 400* — 9 of 75 pairs, which read as a swift defect. Traced by printing the refusing
+  member from a scratch swift server: step 4's `grant` check, with the envelope in hand. **The same
+  question applies to every named-type member a peer encodes with its entity serializer** (`to_cbor`,
+  `entityToCbor`, `ToCbor`): grep for an entity serializer applied to a value placed INSIDE another
+  entity's `data`, and check the field-spec says `core/entity`. **Enforcement point:** the per-peer
+  `authenticate` structure tables now carry an envelope row (go `TestRfAuthenticateStructure`, haskell
+  `ConnectOrderSpec (4)`/`(4g)`, lean `R-f′ (4)`, ocaml `m1_rules.ml`, swift `testAuthenticateStructure`),
+  and `tools/channel-interop/run.sh` is what catches a shared-lineage mistake that no single suite can.
