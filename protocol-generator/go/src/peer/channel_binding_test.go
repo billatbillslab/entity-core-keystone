@@ -31,11 +31,18 @@ func otherChannel(ch string) string {
 }
 
 func addrOn(channel string, ln *Listener) string {
-	if channel == session.ChannelTLS13 {
+	switch channel {
+	case session.ChannelTLS13:
 		return "tls13://" + ln.Addr().String()
+	case session.ChannelPlain:
+		return "plain://" + ln.Addr().String()
 	}
 	return ln.Addr().String()
 }
+
+// threeChannels is every registered binding (SPIKE plain): the same layer A and S
+// rows run over each.
+var threeChannels = []string{session.ChannelECS, session.ChannelTLS13, session.ChannelPlain}
 
 // newRDOn is newRD over the named binding.
 func newRDOn(t *testing.T, channel string, opts ...Option) rdFixture {
@@ -129,7 +136,8 @@ func TestK1ResponderRefusesAChannelMismatch(t *testing.T) {
 			status       uint64
 		}{{ch, 200}, {otherChannel(ch), 401}, {"", 401}} {
 			w := rawSessionOn(t, ch, ln.Addr().String(), p.LocalPeer())
-			exec := MakeExecute("auth", "system/protocol/connect", "authenticate", authEntity(authFields(me)))
+			auth := authEntity(authFields(me))
+			exec := MakeExecute("auth", "system/protocol/connect", "authenticate", auth)
 			var inc Included
 			if row.proofChannel == "" { // no channel at all
 				inc = make(Included)
@@ -142,7 +150,7 @@ func TestK1ResponderRefusesAChannelMismatch(t *testing.T) {
 				inc.Add(proof)
 				inc.Add(me.SignEntity(proof))
 			} else {
-				inc = proofIncludedOn(row.proofChannel, me, me.PeerID(), "initiator", w.sc.Binding())
+				inc = proofIncludedOn(row.proofChannel, me, me.PeerID(), "initiator", w.sc.Binding(), auth.Hash)
 			}
 			a := rxSend(t, w, frameOf(t, Envelope{Root: exec, Included: inc}))
 			if !a.got || a.status != row.status || (row.status == 401 && a.code != "authentication_failed") {
