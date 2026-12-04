@@ -238,10 +238,10 @@ withFields e extra = case entData e of
   VMap kvs -> makeEntity (entType e) (VMap (kvs ++ extra))
   _ -> e
 
--- | §3a: every EXECUTE_RESPONSE carries @request@ (the content hash of the EXECUTE
--- it answers; absent only on §4.11's uncorrelated refusal, or on a pre-admission
--- refusal whose frame never became an entity) and is signed by its responder: a
--- @system/signature@ over the response root's content hash, in @included@.
+-- | §3a: every EXECUTE_RESPONSE carries @request@ (carried-request DRAFT 6/7: the
+-- NAME of the envelope it answers, 'envelopeName'; absent on every refusal at or
+-- before the receive boundary, which names nothing) and is signed by its responder:
+-- a @system/signature@ over the response root's content hash, in @included@.
 signResponseEnv :: Peer -> Maybe ByteString -> Envelope -> IO Envelope
 signResponseEnv p mreq (Envelope root inc) = do
   let root' = maybe root (\h -> withFields root [(VText "request", VBytes h)]) mreq
@@ -266,8 +266,7 @@ responseAcceptable responder env = do
 
 -- | §3a's signature half alone: a @system/signature@ over the response root's
 -- content hash by @responder@, in @included@, that verifies ('True' with caller
--- verification off). The @request_id@-only match of a refusal that names no
--- @request@ (carried-request DRAFT 3 §3a, F114) needs it without the @request@ test.
+-- verification off).
 responseSignedBy :: Entity -> Envelope -> IO Bool
 responseSignedBy responder env = do
   verify <- readIORef verifyResponsesRef

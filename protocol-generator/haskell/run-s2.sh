@@ -250,7 +250,13 @@ run() {
 #         with and without content_hash, is named by its request_id alone). U1 inverted
 #         in place: the mistyped root is now named by its hash.
 #   843 = + OutRequestIdSpec F108 row (two connections' first request_ids differ).
-FLOOR="${HS_TEST_FLOOR:-843}"
+#   863 = spike/plain K-29-2 (carried-request DRAFT 7): F117Spec's 3 rows withdrawn with
+#         DRAFT 4's predicate; +20 Draft7Spec (N1-N4 the name's vector, order, no-included
+#         form, encoder; R1-R2, B1 the responder names the envelope, the broken copy;
+#         W1-W4 the closed wrapper; F119, H1-H5, L1-L3 the no-name refusals and the
+#         width rule); +3 PlainSpec (U5 root-hash name discarded, U6 open response
+#         wrapper discarded, U7 its antecedent). U2 inverted in place: no id-only match.
+FLOOR="${HS_TEST_FLOOR:-863}"
 
 case "${1:-test}" in
   build) run 'cabal build --offline -f dev' ;;

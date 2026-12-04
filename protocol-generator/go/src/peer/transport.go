@@ -79,7 +79,7 @@ type transportIO struct {
 }
 
 // pendingCall is one outstanding outbound request: where its response goes, and the
-// content hash its response's `request` must name (§3a).
+// name of the envelope it wrote, which its response's `request` must carry (§3a).
 type pendingCall struct {
 	ch  chan Envelope
 	req []byte
@@ -100,9 +100,9 @@ func newTransportIO(sc session.Channel) *transportIO {
 	return &transportIO{sc: sc, pending: make(map[string][]pendingCall), ended: make(chan struct{})}
 }
 
-// sealResponse is §3a at the responder: the response names the EXECUTE it answers
-// (`request`, its content hash; nil for §4.11's uncorrelated refusal) and carries the
-// responder's signature over its root in `included`.
+// sealResponse is §3a at the responder: the response names the envelope it answers
+// (`request`, Envelope.Name; nil for every refusal at or before the receive boundary,
+// which ends nothing) and carries the responder's signature over its root in `included`.
 func (io *transportIO) sealResponse(env Envelope, reqHash []byte) Envelope {
 	root := env.Root
 	if reqHash != nil && root.Type == "system/protocol/execute/response" {
@@ -133,8 +133,8 @@ func (io *transportIO) writeResponse(env Envelope, reqHash []byte) error {
 }
 
 // responseHolds is §3a at the caller: the response's signature verifies under the
-// identity key of the session's peer, and its `request` is the content hash of the
-// request it is routed to. A response failing either is discarded and the request
+// identity key of the session's peer, and its `request` is the name of the envelope
+// it is routed to (DRAFT 6 §3a). A response failing either is discarded and the request
 // stays outstanding.
 func (io *transportIO) responseHolds(env Envelope, want []byte) bool {
 	if !VerifyResponses {
@@ -166,6 +166,30 @@ func (io *transportIO) signedBySessionPeer(env Envelope) bool {
 // DiscardedResponses counts responses a caller discarded under §3a (tests, -check).
 var DiscardedResponses atomic.Int64
 
+// ResponseTap, when set, sees every EXECUTE_RESPONSE a read loop decodes, before it is
+// routed or discarded. SPIKE only: the K-29 attack (-attack) reads what a responder
+// named for a frame the caller never registered. Nil in every conformance run.
+var ResponseTap func(Envelope)
+
+// WriteRawFrame writes payload as one §1.6 frame on this session, unexamined. SPIKE
+// only: the K-29 attack sends envelopes this peer would never encode.
+func (cc *ClientConnection) WriteRawFrame(payload []byte) error {
+	frame := make([]byte, 4+len(payload))
+	frame[0], frame[1], frame[2], frame[3] = byte(len(payload)>>24), byte(len(payload)>>16), byte(len(payload)>>8), byte(len(payload))
+	copy(frame[4:], payload)
+	return cc.io.sc.WriteData(frame)
+}
+
+// Ended reports whether this session's read loop has ended.
+func (cc *ClientConnection) Ended() bool {
+	select {
+	case <-cc.io.ended:
+		return true
+	default:
+		return false
+	}
+}
+
 // writeFramed writes one §1.6 frame inside the session: [4-byte length][payload],
 // sealed as DATA (§4.0 "body = bytes of the §1.6 frame stream").
 func (io *transportIO) writeFramed(env Envelope) error {
@@ -192,18 +216,10 @@ func (io *transportIO) routeResponse(env Envelope) {
 	if len(calls) == 0 {
 		return
 	}
-	// F114/F117 (carried DRAFT 4 §3a): a refusal of a root whose hash could not be
-	// computed carries request_id and no `request`. On a session it is matched by request_id alone, only
-	// when signed by the session's peer, only at a refusal status, and only when exactly
-	// one outstanding request carries that id; it then means not admitted.
+	// Carried-request DRAFT 6 §3a: a response with no `request` ends nothing, signed or
+	// not, refusal or not — no response is matched by request_id alone (DRAFT 4's
+	// id-only arm is withdrawn). It is counted and the call waits on.
 	if _, named := env.Root.Bytes("request"); !named {
-		if len(calls) == 1 && ResponseStatus(env) >= 400 && io.signedBySessionPeer(env) {
-			select {
-			case calls[0].ch <- env:
-			default:
-			}
-			return
-		}
 		DiscardedResponses.Add(1)
 		return
 	}
@@ -241,7 +257,7 @@ func (io *transportIO) outboundWithin(req Envelope, d time.Duration) (Envelope, 
 		io.pendingMu.Unlock()
 		return Envelope{}, false, false
 	}
-	io.pending[requestID] = append(io.pending[requestID], pendingCall{ch: ch, req: req.Root.Hash})
+	io.pending[requestID] = append(io.pending[requestID], pendingCall{ch: ch, req: req.Name()})
 	io.pendingMu.Unlock()
 	defer func() {
 		io.pendingMu.Lock()
@@ -365,8 +381,8 @@ func executeFieldsTyped(exec Entity) bool {
 // refusePreAdmission puts §4.11's coded EXECUTE_RESPONSE on the wire for a frame refused
 // before it became an admitted request — correlated where the id is available, else
 // the uncorrelated best-effort frame (an empty request_id; it carries no `request`).
-// reqHash is the refused root's recomputed content hash wherever one can be computed
-// (DRAFT 4 §3a `request`, F117; refusedRootHash), nil otherwise.
+// reqHash is the envelope's name for a refusal made after the receive boundary
+// (DRAFT 6 §3a), and nil for one made at or before it: those carry no `request`.
 func (io *transportIO) refusePreAdmission(requestID string, reqHash []byte, status uint64, code string) {
 	_ = io.writeResponse(NewEnvelope(MakeResponse(requestID, status, ErrorResult(code, ""))), reqHash)
 }
@@ -452,11 +468,14 @@ func (io *transportIO) readLoop(onExecute func(Envelope)) {
 		if err != nil {
 			status, code := preAdmissionRefusal(err)
 			reqID, _ := salvageRequestID(payload)
-			io.refusePreAdmission(reqID, refusedRootHash(payload), status, code)
+			io.refusePreAdmission(reqID, nil, status, code)
 			continue
 		}
 		switch env.Root.Type {
 		case "system/protocol/execute/response":
+			if ResponseTap != nil {
+				ResponseTap(env)
+			}
 			io.routeResponse(env)
 		case "system/protocol/execute":
 			if io.sc.SentClose() {
@@ -464,15 +483,15 @@ func (io *transportIO) readLoop(onExecute func(Envelope)) {
 			}
 			if io.closing.Load() {
 				requestID, _ := env.Root.Text("request_id")
-				io.refusePreAdmission(requestID, env.Root.Hash, 503, "session_closing")
+				io.refusePreAdmission(requestID, env.Name(), 503, "session_closing")
 				continue
 			}
-			// F110 (carried §3): structure before signature. F117 (DRAFT 4 §3a): a root
-			// whose fields do not type as an EXECUTE is still a hashed entity, so its
-			// signed 400 names that hash, recomputed, as well as its request_id.
+			// F110 (carried §3): structure before signature. An EXECUTE whose fields do
+			// not type passed the receive boundary, so its signed 400 names the envelope
+			// (DRAFT 6 §3a) as well as carrying its request_id.
 			if !executeFieldsTyped(env.Root) {
 				requestID, _ := env.Root.Text("request_id")
-				io.refusePreAdmission(requestID, env.Root.Hash, 400, "invalid_request")
+				io.refusePreAdmission(requestID, env.Name(), 400, "invalid_request")
 				continue
 			}
 			io.inflight.Add(1)
@@ -480,9 +499,9 @@ func (io *transportIO) readLoop(onExecute func(Envelope)) {
 				defer io.inflight.Add(-1)
 				onExecute(env)
 			}()
-		default: // F117: a third root type decoded and hashed, so it is named by its hash
+		default: // a third root type passed the boundary, so its refusal names the envelope
 			requestID, _ := env.Root.Text("request_id")
-			io.refusePreAdmission(requestID, env.Root.Hash, 400, "invalid_request")
+			io.refusePreAdmission(requestID, env.Name(), 400, "invalid_request")
 		}
 	}
 }
@@ -494,12 +513,12 @@ func executeServer(p *Peer, c *conn, tio *transportIO) func(Envelope) {
 		defer func() {
 			if r := recover(); r != nil {
 				requestID, _ := env.Root.Text("request_id")
-				_ = tio.writeResponse(NewEnvelope(MakeResponse(requestID, 500, ErrorResult("internal_error", ""))), env.Root.Hash)
+				_ = tio.writeResponse(NewEnvelope(MakeResponse(requestID, 500, ErrorResult("internal_error", ""))), env.Name())
 			}
 		}()
 		resp, ok := p.dispatch(c, env)
 		if ok {
-			_ = tio.writeResponse(resp, env.Root.Hash)
+			_ = tio.writeResponse(resp, env.Name())
 		}
 	}
 }
@@ -820,7 +839,7 @@ func (p *Peer) preEstablishment(tio *transportIO, c *conn) bool {
 	if err != nil {
 		status, code := preAdmissionRefusal(err)
 		reqID, _ := salvageRequestID(payload)
-		tio.refusePreAdmission(reqID, refusedRootHash(payload), status, code)
+		tio.refusePreAdmission(reqID, nil, status, code)
 		p.drainAndClose(tio)
 		return false
 	}
@@ -832,7 +851,7 @@ func (p *Peer) preEstablishment(tio *transportIO, c *conn) bool {
 	}
 	oc := connectHandler{p}.authenticate(&dispatchCtx{exec: exec, conn: c, included: env.Included})
 	requestID, _ := exec.Text("request_id")
-	if err := tio.writeResponse(NewEnvelope(MakeResponse(requestID, oc.status, oc.result), oc.included...), exec.Hash); err != nil {
+	if err := tio.writeResponse(NewEnvelope(MakeResponse(requestID, oc.status, oc.result), oc.included...), env.Name()); err != nil {
 		return false
 	}
 	if oc.status != 200 {
@@ -1153,7 +1172,7 @@ func (cc *ClientConnection) Handshake(local Identity) error {
 			tio.readLoop(func(env Envelope) {
 				// A peer that serves nothing refuses like any other (§4.1): no handler.
 				requestID, _ := env.Root.Text("request_id")
-				_ = tio.writeResponse(NewEnvelope(MakeResponse(requestID, 404, ErrorResult("handler_not_found", ""))), env.Root.Hash)
+				_ = tio.writeResponse(NewEnvelope(MakeResponse(requestID, 404, ErrorResult("handler_not_found", ""))), env.Name())
 			})
 		}
 		tio.closeIO()
@@ -1184,7 +1203,7 @@ func (cc *ClientConnection) Handshake(local Identity) error {
 	if !ok {
 		return &HandshakeError{Step: "authenticate", Code: "connection_broken"}
 	}
-	cc.authRequest, cc.authResponse = authEnv.Root.Hash, r
+	cc.authRequest, cc.authResponse = authEnv.Name(), r
 	if err := requireOK(r, "authenticate"); err != nil {
 		return err
 	}
