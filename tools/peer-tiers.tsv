@@ -52,11 +52,11 @@
 #   the readers and says nothing about how they parse.
 #
 peer	tier	last_measured_pin	spec_pin	note
-go	M1	553f837	0.8.3.29	clean-room; independence check on the generator
-haskell	M1	553f837	0.8.3.29	STM substrate; cleanest conformance record
-lean	M1	553f837	0.8.3.29	the proof vector — the only formal-methods discovery channel
-ocaml	M1	553f837	0.8.3.29	the proven headline finder (A-OC-007)
-swift	M1	553f837	0.8.3.29	sharpest string/grapheme instrument; adoption anchor
+go	M1	a4a82b7	0.8.3.29	clean-room; independence check on the generator
+haskell	M1	a4a82b7	0.8.3.29	STM substrate; cleanest conformance record
+lean	M1	a4a82b7	0.8.3.29	the proof vector — the only formal-methods discovery channel
+ocaml	M1	a4a82b7	0.8.3.29	the proven headline finder (A-OC-007)
+swift	M1	a4a82b7	0.8.3.29	sharpest string/grapheme instrument; adoption anchor
 common-lisp	M2	78db4a9	0.8.2.31	proven finder (A-CL-009); pure-language full crypto
 csharp	M2	78db4a9	0.8.2.31	major ecosystem
 elixir	M2	78db4a9	0.8.2.31	production BEAM; native agility
@@ -78,23 +78,23 @@ php	M3	78db4a9	0.8.2.31	event-loop store-safety
 prolog	M3	78db4a9	0.8.2.31	logic substrate; found A-PL-006
 ruby	M3	78db4a9	0.8.2.31	dynamic; native agility
 zig	M3	78db4a9	0.8.2.31	lightest supply chain
-apl	probe	78db4a9	0.8.2.25	array value-model; 756 · 0F — was carried as UNMEASURABLE for a toolchain claim that was false
-asm-arm64	probe	78db4a9	0.8.2.25	ISA port; 756 · 0F
-asm-x86_64	probe	78db4a9	0.8.2.25	lowest-level substrate; 756 · 0F
-datalog	probe	78db4a9	0.8.2.25	authority-as-query (Ascent); closes the logic frontier
-forth	probe	78db4a9	0.8.2.25	stack-machine/typeless generator stress
+apl	probe	78db4a9	0.8.2.31	array value-model; 756 · 0F — was carried as UNMEASURABLE for a toolchain claim that was false
+asm-arm64	probe	78db4a9	0.8.2.31	ISA port; 756 · 0F
+asm-x86_64	probe	78db4a9	0.8.2.31	lowest-level substrate; 756 · 0F
+datalog	probe	78db4a9	0.8.2.31	authority-as-query (Ascent); closes the logic frontier
+forth	probe	78db4a9	0.8.2.31	stack-machine/typeless generator stress
 fortran	probe	78db4a9	0.8.2.31	fixed-width signed-only integer model
-io	probe	78db4a9	0.8.2.25	pure-prototype OO; single-thread event loop
+io	probe	78db4a9	0.8.2.31	pure-prototype OO; single-thread event loop
 oz	probe	78db4a9	0.8.2.31	dataflow-variable concurrency
-pd	probe	78db4a9	0.8.2.25	Pure Data — only visual probe to clear the full core gate
+pd	probe	78db4a9	0.8.2.31	Pure Data — only visual probe to clear the full core gate
 rexx	probe	78db4a9	0.8.2.31	native-decimal number model
-riscv64	probe	78db4a9	0.8.2.25	ISA port; 756 · 0F
+riscv64	probe	78db4a9	0.8.2.31	ISA port; 756 · 0F
 rust-wasm	probe	78db4a9	0.8.2.31	compiled wasm32-wasip1, WasmEdge JIT
 rust-wasm-wasmtime	probe	78db4a9	0.8.2.31	same module under wasmtime AOT
-smalltalk	probe	78db4a9	0.8.2.25	pure-object/live-image message passing
+smalltalk	probe	78db4a9	0.8.2.31	pure-object/live-image message passing
 sql	probe	78db4a9	0.8.2.31	authority-as-query (SQLite)
 tcl	probe	78db4a9	0.8.2.31	EIAS / everything-is-a-string
-unison	probe	78db4a9	0.8.2.25	content-addressed; no C-FFI hatch
-wasm-wat	probe	78db4a9	0.8.2.25	hand-authored WebAssembly text
+unison	probe	78db4a9	0.8.2.31	content-addressed; no C-FFI hatch
+wasm-wat	probe	78db4a9	0.8.2.31	hand-authored WebAssembly text
 node-red	exploratory	78db4a9	0.8.2.31	flow-graph visualization; delegates the TS engine — NOT a deployable peer
-turbowarp	exploratory	78db4a9	0.8.2.25	Scratch blocks; measured by block-interpreter — NOT a deployable peer
+turbowarp	exploratory	78db4a9	0.8.2.31	Scratch blocks; measured by block-interpreter — NOT a deployable peer
