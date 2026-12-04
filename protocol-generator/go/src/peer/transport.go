@@ -163,6 +163,19 @@ func (io *transportIO) signedBySessionPeer(env Envelope) bool {
 	return ok && VerifySignature(sig, io.c.remotePeer)
 }
 
+// signedAtAll: the response's included carries any system/signature targeting its root.
+func (io *transportIO) signedAtAll(env Envelope) bool {
+	for _, e := range env.Included {
+		if e.Type != "system/signature" {
+			continue
+		}
+		if t, ok := e.Bytes("target"); ok && bytesEqual(t, env.Root.Hash) {
+			return true
+		}
+	}
+	return false
+}
+
 // DiscardedResponses counts responses a caller discarded under §3a (tests, -check).
 var DiscardedResponses atomic.Int64
 
@@ -219,7 +232,18 @@ func (io *transportIO) routeResponse(env Envelope) {
 	// Carried-request DRAFT 6 §3a: a response with no `request` ends nothing, signed or
 	// not, refusal or not — no response is matched by request_id alone (DRAFT 4's
 	// id-only arm is withdrawn). It is counted and the call waits on.
-	if _, named := env.Root.Bytes("request"); !named {
+	_, named := env.Root.Field("request")
+	if !named && !io.signedAtAll(env) && !enforced(io.sc.ChannelName()) {
+		// Emit first, enforce second (FoldTrigger): a response with neither a signature
+		// nor `request`, from a seat that has not built §3a, is heard by its request_id
+		// on a secure binding until the fold. One carrying either is held to both.
+		select {
+		case calls[0].ch <- env:
+		default:
+		}
+		return
+	}
+	if !named {
 		DiscardedResponses.Add(1)
 		return
 	}
@@ -349,18 +373,40 @@ func (io *transportIO) closeIO() {
 	close(io.ended)
 }
 
+// rootReadsAsResponse is AL-3's liberal read of a frame the strict decoder refused: it
+// decodes as CBOR (non-canonical members and tags read through) and its root map's
+// `type` is the text "system/protocol/execute/response". Nothing else is read out of it.
+func rootReadsAsResponse(payload []byte) bool {
+	v, err := cbor.DecodeSalvage(payload)
+	if err != nil {
+		return false
+	}
+	if v = untag(v); v.Kind != cbor.KindMap {
+		return false
+	}
+	root, ok := MapField(v, "root")
+	if root = untag(root); !ok || root.Kind != cbor.KindMap {
+		return false
+	}
+	typ, ok := MapField(root, "type")
+	typ = untag(typ)
+	return ok && typ.Kind == cbor.KindText && typ.Text == "system/protocol/execute/response"
+}
+
 // executeFieldsTyped reports whether every EXECUTE field the dispatch reads, where
 // present, has its declared type. Absence is the dispatch's to judge (a missing `uri`
 // is §6.5's invalid_path, not a decode failure).
 func executeFieldsTyped(exec Entity) bool {
 	kinds := map[string][]cbor.Kind{
-		"request_id": {cbor.KindText},
-		"uri":        {cbor.KindText},
-		"operation":  {cbor.KindText},
-		"author":     {cbor.KindBytes},
-		"capability": {cbor.KindBytes},
-		"expires_at": {cbor.KindUint},
-		"once":       {cbor.KindBool},
+		"request_id":    {cbor.KindText},
+		"uri":           {cbor.KindText},
+		"operation":     {cbor.KindText},
+		"audience":      {cbor.KindText}, // K-29-1 AL-6
+		"author":        {cbor.KindBytes},
+		"capability":    {cbor.KindBytes},
+		"deliver_token": {cbor.KindBytes}, // K-29-1 AL-6
+		"expires_at":    {cbor.KindUint},
+		"once":          {cbor.KindBool},
 	}
 	for k, want := range kinds {
 		v, ok := exec.Field(k)
@@ -466,6 +512,15 @@ func (io *transportIO) readLoop(onExecute func(Envelope)) {
 		}
 		env, err := EnvelopeOfFrame(payload)
 		if err != nil {
+			// K-29-1 AL-3 (§3.1 "a caller discards a response whose wrapper is not this
+			// shape"): a frame whose root reads as an EXECUTE_RESPONSE and fails the
+			// receive boundary is discarded and counted, and nothing is written back — a
+			// response is not a request, and a refusal of it answers nothing.
+			// BEFORE (2026-10-16): it was answered §4.11's 400 like a request.
+			if rootReadsAsResponse(payload) {
+				DiscardedResponses.Add(1)
+				continue
+			}
 			status, code := preAdmissionRefusal(err)
 			reqID, _ := salvageRequestID(payload)
 			io.refusePreAdmission(reqID, nil, status, code)
@@ -819,6 +874,40 @@ func sessionProof(channel, role, peerID string, h, declarations []byte) Entity {
 	))
 }
 
+// FoldTrigger is the one switch that turns "emit first" into "enforce" on a secure
+// binding (channel DRAFT 4 §3/§10 and carried-request §3a, F113; go A-79). OFF on dev
+// until the fold: over ecs and tls13 a proof without `channel`/`declarations` is
+// accepted, and a response with neither a signature nor `request` is heard by its
+// request_id. A field that IS present is held to its rule always, and over `plain`
+// (not a secure binding) everything is enforced from the first build.
+var FoldTrigger = false
+
+// enforced: absence is a failure on this binding.
+func enforced(channel string) bool { return FoldTrigger || !session.Secure(channel) }
+
+// proofNamesThis is K-1 and K-2 at a verifier: a proof that carries `channel` must
+// name the binding this session runs, and one that carries `declarations` must name
+// the declaration entity it arrived with. Absence fails only where enforced().
+func proofNamesThis(proof Entity, channel string, declared []byte) bool {
+	ch, ok := proof.Field("channel")
+	if ok {
+		if ch.Kind != cbor.KindText || ch.Text != channel {
+			return false
+		}
+	} else if enforced(channel) {
+		return false
+	}
+	d, ok := proof.Field("declarations")
+	if ok {
+		if d.Kind != cbor.KindBytes || !bytesEqual(d.Bytes, declared) {
+			return false
+		}
+	} else if enforced(channel) {
+		return false
+	}
+	return true
+}
+
 // preEstablishment is §4.2's first rule at the responder: accept only `authenticate`
 // (and, after it is accepted, what is pipelined behind it — readLoop serves those).
 // Anything else ends the session with no frame. A frame refused before admission is
@@ -837,6 +926,12 @@ func (p *Peer) preEstablishment(tio *transportIO, c *conn) bool {
 	}
 	env, err := EnvelopeOfFrame(payload)
 	if err != nil {
+		if rootReadsAsResponse(payload) {
+			// AL-3: a response failing the boundary is discarded and counted; before
+			// establishment it is "anything else" (§4.2), which ends the session, no frame.
+			DiscardedResponses.Add(1)
+			return false
+		}
 		status, code := preAdmissionRefusal(err)
 		reqID, _ := salvageRequestID(payload)
 		tio.refusePreAdmission(reqID, nil, status, code)
@@ -849,7 +944,12 @@ func (p *Peer) preEstablishment(tio *transportIO, c *conn) bool {
 	if exec.Type != "system/protocol/execute" || !p.isConnectURI(uri) || op != "authenticate" {
 		return false // §4.2 / §6.5: anything else ends the session, no frame
 	}
-	oc := connectHandler{p}.authenticate(&dispatchCtx{exec: exec, conn: c, included: env.Included})
+	var oc outcome
+	if onceWithoutAuthor(exec) { // AL-2: on every EXECUTE, authenticate included
+		oc = errOutcome(400, "invalid_request", "once with no author has no key")
+	} else {
+		oc = connectHandler{p}.authenticate(&dispatchCtx{exec: exec, conn: c, included: env.Included})
+	}
 	requestID, _ := exec.Text("request_id")
 	if err := tio.writeResponse(NewEnvelope(MakeResponse(requestID, oc.status, oc.result), oc.included...), env.Name()); err != nil {
 		return false
@@ -1305,12 +1405,8 @@ func authenticateResponder(env Envelope, dialed, channel string, h []byte) (Enti
 	if role != "responder" || !bytesEqual(binding, h) {
 		return Entity{}, "proof role or binding"
 	}
-	if ch, ok := proof.Text("channel"); !ok || ch != channel {
-		return Entity{}, "proof channel is not the binding this session runs"
-	}
-	// K-2 (SPIKE plain §1): the proof covers the hello it arrived with; absent fails.
-	if d, ok := proof.Bytes("declarations"); !ok || !bytesEqual(d, hello.Hash) {
-		return Entity{}, "proof declarations are not the hello it arrived with"
+	if !proofNamesThis(proof, channel, hello.Hash) {
+		return Entity{}, "proof channel or declarations (K-1/K-2)"
 	}
 	sig, ok := findSignatureBy(proof.Hash, peer.Hash, env.Included)
 	if !ok || !VerifySignature(sig, peer) {

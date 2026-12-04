@@ -154,13 +154,15 @@ REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 #        proofs (first_frame_test.go), §4.2a's no-author non-connect EXECUTE → 401
 #        not_session_author after the address gate (session_peer_test.go, inverted from
 #        authentication_failed in place).
-#  288 = SPIKE tls13 (branch spike/tls13 only; 275 at its base — the floor was one
+#  279 = re-pin at go 03e8b27: + TestC10PresentedMintedUnderIsRefused, TestK1K2Responder,
+#        TestK1K2Initiator, TestK1K2Emitted (278 before c10; 274 the session floor).
+#  288 = SPIKE tls13 (branch spike/tls13, carried onto dev by K-29-1; 275 at its base — the floor was one
 #        behind): + eight in internal/session/tls13_test.go (the binding: loopback and
 #        exporter, close order, hybrid group only, ALPN, no resumption, close_notify
 #        without CLOSE is truncated, malformed messages, address naming) and five in
 #        peer/channel_binding_test.go (both-binding loopback, K-1 at the responder and
 #        at the initiator, truncation at the peer, one binding per listener).
-#  300 = SPIKE plain (branch spike/plain only): + five in internal/session/plain_test.go
+#  300 = SPIKE plain (branch spike/plain, carried onto dev by K-29-1): + five in internal/session/plain_test.go
 #        (loopback, binding value and messages; refusals close with no byte; truncation
 #        by CLOSE alone; malformed messages; address naming) and seven in
 #        peer/plain_test.go (three-binding loopback with parameters.channel; K-2 at the
@@ -177,7 +179,17 @@ REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 #        place: TestUndecodedRootRefusedWithRequestIDOnly → TestRootNotAnExecuteNamedByItsHash.
 #  306 = + TestResendOnANewConnectionIsANewRequestID (out_request_id_test.go; F108, both
 #        allocators were per-connection counters).
-FLOOR="${GO_TEST_FLOOR:-306}"
+#  314 = K-29-1, the M1 carry: spike/plain (308 at 2ed27aec) merged onto dev (+ C-10 and the
+#        three TestK1K2*), + TestFoldTriggerResponse, TestFoldTriggerProof (FoldTrigger, F113:
+#        emit first, enforce second; plants FT1-FT3). Absence rows inverted in place on ecs/tls13.
+#  321 = K-29-1 alignment (align-brief AL-1…AL-7): + seven in peer/k291_align_test.go —
+#        AL-1 the deadline before unresolvable_grantee and chain_depth_exceeded, AL-2 `once`
+#        with no author is 400 on connect too, AL-3 a response failing the receive boundary
+#        is discarded with no frame back, AL-4 routing by request_id AND request, AL-5 the
+#        legacy arm's signature is over the root, AL-6 audience/deliver_token typed before
+#        the address gate, AL-7 audience and once_max_ms declared. Re-pinned in place, not
+#        added: three digests in type_registry_test.go (execute, hello, authenticate).
+FLOOR="${GO_TEST_FLOOR:-321}"
 
 # GOWORK=off: cmd/ is its own module with a local replace; without this the
 # workspace forces -mod=mod errors. CGO_ENABLED=1: the session's cryptography is the

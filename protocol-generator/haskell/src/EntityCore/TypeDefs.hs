@@ -224,6 +224,9 @@ allTypes =
       , ("hash_formats", opt (farray spString))
       , ("key_types", opt (farray spString))
       , ("grant", opt (fref "system/capability/grant"))
+        -- K-29-1 AL-7: carried-request §4.2b item 7 (DRAFT 2 F103), declared in
+        -- the type; this peer does not offer `once`, so it never SENDS a value.
+      , ("once_max_ms", opt (fref "primitive/uint"))
       ]
   , def "system/protocol/connect/hello" `withFields`
       [ ("peer_id", fref "system/peer-id")
@@ -232,6 +235,8 @@ allTypes =
       , ("hash_formats", opt (farray spString))
       , ("key_types", opt (farray spString))
       , ("skew_ms", opt (fref "primitive/uint"))
+        -- K-29-1 AL-7: carried-request §4.2b item 7, as on authenticate.
+      , ("once_max_ms", opt (fref "primitive/uint"))
       ]
     -- Core channel proposal §3: K-1 `channel` and K-2 `declarations`, optional while
     -- their absence is tolerated (emit first, enforce second; go's shape at 03e8b27).
@@ -259,6 +264,14 @@ allTypes =
       , ("deliver_to", opt (fref "system/delivery-spec"))
       , ("deliver_token", opt (fref "system/hash"))
       , ("durability_request", opt (fref "system/durability-request"))
+        -- spike (carried-request DRAFT 2 §3, §4.2b): the author's deadline (ms
+        -- since the epoch) and at-most-once at the author's request
+      , ("expires_at", opt (fref "primitive/uint"))
+      , ("once", opt (fref "primitive/bool"))
+        -- K-29-1 AL-7: §3.2's `audience`. The brief named primitive/string; the
+        -- oracle's render (go 8dab8b9, the type_system WARN) is system/peer-id,
+        -- optional, and the render is followed.
+      , ("audience", opt (fref "system/peer-id"))
       , ("resource", opt (fref "system/protocol/resource-target"))
       ]
   , def "system/protocol/execute/response" `withFields`
@@ -266,6 +279,10 @@ allTypes =
       , ("result", fref "core/entity")
       , ("status", fref "primitive/uint")
       , ("durability", opt (fref "system/durability-result"))
+        -- spike §3a (carried-request DRAFT 2): the content hash of the EXECUTE
+        -- answered. Optional in the TYPE because §4.11's uncorrelated refusal has
+        -- none; the rule requires it on every other response.
+      , ("request", opt (fref "system/hash"))
       ]
   , def "system/protocol/resource-target" `withFields`
       [ ("targets", farray spTreePath)

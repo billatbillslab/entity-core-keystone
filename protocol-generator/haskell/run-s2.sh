@@ -235,7 +235,7 @@ run() {
 #         bound row replaced by "none at boot" (C-2), (N1) 401 not_session_author
 #         -> 401 authentication_failed (C-14); GrantDispatchSpec's echo grant rows
 #         and Rev14Spec B1/B2/B4 onto the tree (echo no longer has a grant).
-#   833 = spike/plain (2026-10-15; branch only, never dev): +28 PlainSpec (K-2 both ends x 3
+#   833 = spike/plain (2026-10-15; carried onto dev by K-29-1): +28 PlainSpec (K-2 both ends x 3
 #         bindings 6, plain exchange 5, §3a discards 6, CLOSE per binding 2, expires_at /
 #         once order 9), +2 ConnectOrderSpec K-2 rows, +3 Tls13Spec rows (the K-1 and
 #         loopback loops gain plain). Re-pointed, not added: SessionPeerSpec (A1) and the
@@ -256,7 +256,19 @@ run() {
 #         W1-W4 the closed wrapper; F119, H1-H5, L1-L3 the no-name refusals and the
 #         width rule); +3 PlainSpec (U5 root-hash name discarded, U6 open response
 #         wrapper discarded, U7 its antecedent). U2 inverted in place: no id-only match.
-FLOOR="${HS_TEST_FLOOR:-863}"
+#   877 = K-29-1, the M1 carry: spike/plain merged onto dev (dev's SessionPeerSpec K0-K2 kept), +5
+#         PlainSpec T1-T5 (the fold trigger, F113: emit first, enforce second; plants FT1-FT3).
+#         Absence rows inverted in place on ecs/tls13: ConnectOrderSpec (K-2) absent -> 200,
+#         PlainSpec K2-R / K2-I by 'enforced'.
+#   890 = K-29-1 alignment (align-brief AL-1..AL-7), +13 Align291Spec: AL-1 3 (A1a expired over an
+#         unresolvable grantee, A1b over an over-deep chain -> 403 request_expired; A1c bad
+#         signature -> 401), AL-2 1 (A2 renew/ping once:true no author -> 400), AL-3 2 (A3 a
+#         boundary-failing response: no frame back, counted; A3′ non-CBOR still 400), AL-4 2 (A4
+#         another request_id -> discarded; A4′ antecedent), AL-5 3 (A5a-c the legacy arm by
+#         signature target), AL-6 2 (A6a closing before mistyped; A6b mistyped before the address
+#         gate). AL-7 re-pointed, not added: TypeRegistrySpec's execute / hello / authenticate pins
+#         are now the oracle's render digests.
+FLOOR="${HS_TEST_FLOOR:-890}"
 
 case "${1:-test}" in
   build) run 'cabal build --offline -f dev' ;;

@@ -233,6 +233,19 @@ func (p *Peer) mintToken(granteeHash []byte, grants cbor.Value, parent []byte, e
 // lands in the token. §5.10/§5.2 also require the evaluation timestamp to be
 // sampled once per verdict rather than re-read per term.
 func (p *Peer) mintTokenAt(createdAt uint64, granteeHash []byte, grants cbor.Value, parent []byte, expiresAt *uint64) (token, sig Entity) {
+	return p.mintTokenLinked(createdAt, granteeHash, grants, "parent", parent, expiresAt)
+}
+
+// mintTokenMintedUnder mints a grant at a caller's request (S-15 rules 2–3): its link
+// to the caller's presented token is `minted_under`, never §5.5's `parent` (core
+// post-0.8.3.25 B C-10, ruled). Such a grant is the handler's own dispatch authority
+// and is never presented: verifyCapabilityChainRootedAt refuses any link carrying it.
+func (p *Peer) mintTokenMintedUnder(createdAt uint64, granteeHash []byte, grants cbor.Value, mintedUnder []byte, expiresAt *uint64) (token, sig Entity) {
+	return p.mintTokenLinked(createdAt, granteeHash, grants, "minted_under", mintedUnder, expiresAt)
+}
+
+func (p *Peer) mintTokenLinked(createdAt uint64, granteeHash []byte, grants cbor.Value, linkKey string, link []byte, expiresAt *uint64) (token, sig Entity) {
+	parent := link
 	pairs := []cbor.Pair{
 		cbor.Entry("granter", cbor.Bytes(p.identity.IdentityHash())),
 		cbor.Entry("grantee", cbor.Bytes(granteeHash)),
@@ -243,7 +256,7 @@ func (p *Peer) mintTokenAt(createdAt uint64, granteeHash []byte, grants cbor.Val
 		pairs = append(pairs, cbor.Entry("expires_at", cbor.Uint(*expiresAt)))
 	}
 	if parent != nil {
-		pairs = append(pairs, cbor.Entry("parent", cbor.Bytes(parent)))
+		pairs = append(pairs, cbor.Entry(linkKey, cbor.Bytes(parent)))
 	}
 	token = mustEntity("system/capability/token", cbor.NewMap(pairs...))
 	sig = p.identity.SignEntity(token)
@@ -667,6 +680,14 @@ func (p *Peer) runChain(c *conn, env Envelope, exec Entity, uri string) outcome 
 	// (Revision 12 withdrew S-9: no envelope's `included` is read for a key's
 	// self-revocation, nothing is retained, and no session is ended by one.)
 
+	// K-29-1 AL-2 (carried-request §3's structure step: "`once` with no `expires_at` or
+	// no `author`"): `once: true` with no `author` is 400 invalid_request on ANY
+	// EXECUTE, the session's own connect operations (renew, ping) included — it has no
+	// key to be at-most-once under. `once: false` reads as absent.
+	// BEFORE (2026-10-16): the connect handler was reached first and ignored `once`.
+	if onceWithoutAuthor(exec) {
+		return errOutcome(400, "invalid_request", "once with no author has no key")
+	}
 	if p.isConnectURI(uri) {
 		h := p.handlers["system/protocol/connect"]
 		return h.handleOp(operation, &dispatchCtx{exec: exec, conn: c, included: env.Included})
@@ -773,19 +794,22 @@ func (p *Peer) runChain(c *conn, env Envelope, exec Entity, uri string) outcome 
 	var deferred outcome
 	hasDeferred := false
 	verdict := verifyRequest(p.localPeer, p.store, env)
-	switch verdict {
-	case VerdictAuthnFail:
+	if verdict == VerdictAuthnFail {
 		return errOutcome(401, "authentication_failed", "")
-	case VerdictUnresolvableGrantee:
-		return errOutcome(401, "unresolvable_grantee", "")
 	}
-	// SPIKE plain [spike choice]: the author's deadline is judged after the signature
-	// (an unauthenticated sender learns nothing of it) and before the capability:
-	// expired at or past expires_at + S.
+	// K-29-1 AL-1 (carried-request §3: "signature (401) → the author's deadline → chain
+	// linkage, signatures, attenuation and caveats"): the author's deadline is judged
+	// immediately after the request's own signature (an unauthenticated sender learns
+	// nothing of it) and BEFORE every chain refusal — 401 unresolvable_grantee included,
+	// which core §3.3 classes as authz surfacing as 401, so it is part of the chain step.
+	// Expired at or past expires_at + S.
+	// BEFORE (2026-10-16): unresolvable_grantee answered ahead of the deadline.
 	if hasExpiry && nowMillis() >= expiresAt+VALIDITY_SKEW_MS {
 		return errOutcome(403, "request_expired", "")
 	}
 	switch verdict {
+	case VerdictUnresolvableGrantee:
+		return errOutcome(401, "unresolvable_grantee", "")
 	case VerdictAuthzDeny:
 		return errOutcome(403, "capability_denied", "")
 	case VerdictChainTooDeep:
@@ -912,6 +936,17 @@ func joinSlash(segs []string) string {
 		out += s
 	}
 	return out
+}
+
+// onceWithoutAuthor: the EXECUTE carries `once: true` and no `author` (AL-2). A
+// mistyped `once` is the typing step's (AL-6), not this one's.
+func onceWithoutAuthor(exec Entity) bool {
+	v, ok := exec.Field("once")
+	if !ok || v.Kind != cbor.KindBool || !v.Bool {
+		return false
+	}
+	_, hasAuthor := exec.Field("author")
+	return !hasAuthor
 }
 
 // requestDeadlineFields reads the EXECUTE's `expires_at` (primitive/uint) and `once`
